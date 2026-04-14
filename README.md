@@ -47,19 +47,6 @@ Build distributable artifacts from the project root:
 python -m build
 ```
 
-That produces:
-
-- `dist/commit_log-0.1.0.tar.gz`
-- `dist/commit_log-0.1.0-py3-none-any.whl`
-
-GitHub release automation is defined in:
-
-- `.github/workflows/release.yml`
-
-Push a tag like `v0.1.0` to trigger the workflow and publish both artifacts to a GitHub release.
-
-## Usage
-
 ```bash
 commit-log
 ```
