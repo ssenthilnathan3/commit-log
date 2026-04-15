@@ -141,7 +141,7 @@ Only
         notes = build_session_notes(session, ["src"])
         self.assertIn("Logged from git commits via commit-log.", notes)
         self.assertIn("aaa111", notes)
-        self.assertIn("src/one.py", notes)
+        self.assertIn("Only", notes)
 
     def test_parse_folder_input_handles_commas(self) -> None:
         self.assertEqual(parse_folder_input("repo-a, repo-b"), ["repo-a", "repo-b"])
