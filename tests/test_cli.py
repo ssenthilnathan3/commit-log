@@ -9,6 +9,7 @@ from pathlib import Path
 from commit_log.cli import (
     build_session_notes,
     build_sessions,
+    format_frappe_datetime,
     format_duration,
     normalize_base_url,
     parse_folder_input,
@@ -160,6 +161,10 @@ Only
 class FormatDurationTests(unittest.TestCase):
     def test_formats_hours_and_minutes(self) -> None:
         self.assertEqual(format_duration(timedelta(minutes=125)), "2h 5m")
+
+    def test_formats_frappe_datetime(self) -> None:
+        value = datetime(2026, 4, 1, 10, 43, 9, tzinfo=timezone.utc)
+        self.assertEqual(format_frappe_datetime(value), "2026-04-01 10:43:09")
 
 
 if __name__ == "__main__":

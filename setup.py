@@ -1,14 +1,16 @@
+import os
 from pathlib import Path
 
 from setuptools import find_packages, setup
 
 
 ROOT = Path(__file__).parent
+PACKAGE_VERSION = os.environ.get("PACKAGE_VERSION", "0.1.0.dev0")
 
 
 setup(
     name="commit-log",
-    version="0.1.0",
+    version=PACKAGE_VERSION,
     description="Interactive CLI for generating developer time logs from git commits",
     long_description=(ROOT / "README.md").read_text(encoding="utf-8"),
     long_description_content_type="text/markdown",

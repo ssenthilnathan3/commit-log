@@ -432,6 +432,10 @@ def build_session_notes(session: Session, folders: list[str]) -> str:
     return "\n".join(lines)
 
 
+def format_frappe_datetime(value: datetime) -> str:
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def build_frappe_opener(base_url: str, user: str, password: str) -> request.OpenerDirector:
     base_url = normalize_base_url(base_url)
     cookie_jar = http.cookiejar.CookieJar()
@@ -517,8 +521,8 @@ def post_session_to_frappe(
 ) -> dict[str, Any]:
     payload = {
         "task_id": task_id,
-        "start_time": session.start.isoformat(),
-        "end_time": session.end.isoformat(),
+        "start_time": format_frappe_datetime(session.start),
+        "end_time": format_frappe_datetime(session.end),
         "notes": build_session_notes(session, folders),
         "document": "",
     }
