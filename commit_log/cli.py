@@ -20,6 +20,9 @@ APP_DIR = Path.home() / ".commit-log"
 CONFIG_PATH = APP_DIR / "config.json"
 KEY_PATH = APP_DIR / "credentials.key"
 USE_COLOR = sys.stdout.isatty()
+LOG_TIME_ENDPOINTS = [
+    "task_management.time_log.log_time",
+]
 ASCII_ART = r"""
   ____                           _ _     _
  / ___|___  _ __ ___  _ __ ___  (_) |_  | |    ___   __ _
@@ -512,7 +515,6 @@ def post_session_to_frappe(
     session: Session,
     folders: list[str],
 ) -> dict[str, Any]:
-    api_url = f"{base_url.rstrip('/')}/api/method/task_management.api.time_log.log_time"
     payload = {
         "task_id": task_id,
         "start_time": session.start.isoformat(),
@@ -521,29 +523,45 @@ def post_session_to_frappe(
         "document": "",
     }
     body = json.dumps(payload).encode("utf-8")
-    req = request.Request(
-        api_url,
-        data=body,
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "X-Frappe-CSRF-Token": csrf_token,
-        },
-    )
-    try:
-        with opener.open(req) as response:
-            data = json.loads(response.read().decode("utf-8"))
-    except error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(
-            f"Failed to log time for session starting {session.start.isoformat()}: "
-            f"HTTP {exc.code} {body}"
-        ) from exc
-    except error.URLError as exc:
-        raise RuntimeError(f"Failed to connect to Frappe: {exc.reason}") from exc
+    last_error: RuntimeError | None = None
+    for endpoint in LOG_TIME_ENDPOINTS:
+        api_url = f"{base_url.rstrip('/')}/api/method/{endpoint}"
+        req = request.Request(
+            api_url,
+            data=body,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "X-Frappe-CSRF-Token": csrf_token,
+            },
+        )
+        try:
+            with opener.open(req) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            return data.get("message", data)
+        except error.HTTPError as exc:
+            body_text = exc.read().decode("utf-8", errors="replace")
+            if (
+                exc.code == 417
+                and "Failed to get method for command" in body_text
+                and endpoint != LOG_TIME_ENDPOINTS[-1]
+            ):
+                last_error = RuntimeError(
+                    f"Endpoint {endpoint} not available on the ERP site"
+                )
+                continue
+            raise RuntimeError(
+                f"Failed to log time for session starting {session.start.isoformat()}: "
+                f"HTTP {exc.code} {body_text}"
+            ) from exc
+        except error.URLError as exc:
+            raise RuntimeError(f"Failed to connect to Frappe: {exc.reason}") from exc
 
-    return data.get("message", data)
+    raise RuntimeError(
+        "ERP site does not expose a supported log-time API. "
+        "Tried: " + ", ".join(LOG_TIME_ENDPOINTS)
+    ) from last_error
 
 
 def maybe_log_sessions_to_frappe(
