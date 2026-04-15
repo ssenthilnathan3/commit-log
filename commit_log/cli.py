@@ -4,6 +4,7 @@ import argparse
 import getpass
 import http.cookiejar
 import json
+import os
 import subprocess
 import sys
 from collections import defaultdict
@@ -13,8 +14,11 @@ from pathlib import Path
 from typing import Any
 from urllib import error, parse, request
 
+from cryptography.fernet import Fernet, InvalidToken
 
-CONFIG_PATH = Path.home() / ".codex" / "memories" / "commit-log" / "config.json"
+APP_DIR = Path.home() / ".commit-log"
+CONFIG_PATH = APP_DIR / "config.json"
+KEY_PATH = APP_DIR / "credentials.key"
 USE_COLOR = sys.stdout.isatty()
 ASCII_ART = r"""
   ____                           _ _     _
@@ -421,10 +425,7 @@ def build_session_notes(session: Session, folders: list[str]) -> str:
     ]
     for commit in session.commits:
         timestamp = commit.committed_at.strftime("%Y-%m-%d %H:%M UTC")
-        file_preview = ", ".join(commit.files[:5]) if commit.files else "no file list"
-        suffix = " ..." if len(commit.files) > 5 else ""
         lines.append(f"- [{commit.repo_name}] {timestamp} {commit.sha[:7]} {commit.subject}")
-        lines.append(f"  files: {file_preview}{suffix}")
     return "\n".join(lines)
 
 
@@ -597,9 +598,66 @@ def load_saved_config() -> dict[str, Any]:
         return {}
 
 
+def ensure_app_dir() -> None:
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(APP_DIR, 0o700)
+    except OSError:
+        pass
+
+
+def load_cipher() -> Fernet:
+    ensure_app_dir()
+    if KEY_PATH.exists():
+        key = KEY_PATH.read_bytes()
+    else:
+        key = Fernet.generate_key()
+        KEY_PATH.write_bytes(key)
+        try:
+            os.chmod(KEY_PATH, 0o600)
+        except OSError:
+            pass
+    return Fernet(key)
+
+
+def encrypt_secret(value: str) -> str:
+    return load_cipher().encrypt(value.encode("utf-8")).decode("utf-8")
+
+
+def decrypt_secret(value: str) -> str:
+    try:
+        return load_cipher().decrypt(value.encode("utf-8")).decode("utf-8")
+    except InvalidToken as exc:
+        raise RuntimeError("Saved credentials could not be decrypted") from exc
+
+
+def save_config(data: dict[str, Any]) -> None:
+    ensure_app_dir()
+    CONFIG_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    try:
+        os.chmod(CONFIG_PATH, 0o600)
+    except OSError:
+        pass
+
+
 def save_base_url(base_url: str) -> None:
-    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    CONFIG_PATH.write_text(json.dumps({"frappe_base_url": base_url}, indent=2), encoding="utf-8")
+    config = load_saved_config()
+    config["frappe_base_url"] = base_url
+    save_config(config)
+
+
+def save_credentials(user: str, password: str) -> None:
+    config = load_saved_config()
+    config["frappe_user"] = user
+    config["frappe_password_encrypted"] = encrypt_secret(password)
+    save_config(config)
+
+
+def clear_saved_credentials() -> None:
+    config = load_saved_config()
+    config.pop("frappe_user", None)
+    config.pop("frappe_password_encrypted", None)
+    save_config(config)
 
 
 def prompt_non_empty(prompt: str) -> str:
@@ -664,6 +722,8 @@ def choose_task_interactively(tasks: list[dict[str, Any]]) -> str:
 def prompt_frappe_details() -> tuple[str, str, str]:
     saved_config = load_saved_config()
     saved_base_url = saved_config.get("frappe_base_url")
+    saved_user = saved_config.get("frappe_user")
+    saved_password_encrypted = saved_config.get("frappe_password_encrypted")
     base_url: str | None = None
 
     while base_url is None:
@@ -694,10 +754,38 @@ def prompt_frappe_details() -> tuple[str, str, str]:
     if should_save:
         save_base_url(base_url)
 
-    user = prompt_non_empty("Frappe user id/email: ")
-    password = getpass.getpass("Frappe password: ").strip()
+    user = saved_user or ""
+    password = ""
+
+    if saved_user and saved_password_encrypted:
+        use_saved_credentials = prompt_yes_no(
+            f"Use saved credentials for {saved_user}?",
+            default=True,
+        )
+        if use_saved_credentials:
+            try:
+                user = saved_user
+                password = decrypt_secret(saved_password_encrypted)
+            except RuntimeError as exc:
+                print(colorize(str(exc), "yellow"))
+                clear_saved_credentials()
+                user = ""
+                password = ""
+
+    if not user:
+        user = prompt_non_empty("Frappe user id/email: ")
+
     if not password:
-        raise RuntimeError("Frappe password is required")
+        password = getpass.getpass(colorize("Frappe password: ", "blue")).strip()
+        if not password:
+            raise RuntimeError("Frappe password is required")
+
+        if prompt_yes_no(
+            f"Save encrypted Frappe credentials locally at {CONFIG_PATH} for future runs?",
+            default=False,
+        ):
+            save_credentials(user, password)
+
     return base_url, user, password
 
 

@@ -19,7 +19,7 @@ setup(
     python_requires=">=3.10",
     packages=find_packages(include=["commit_log", "commit_log.*"]),
     include_package_data=True,
-    install_requires=[],
+    install_requires=["cryptography>=44"],
     entry_points={
         "console_scripts": [
             "commit-log=commit_log.cli:main",

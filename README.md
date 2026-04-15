@@ -74,9 +74,13 @@ The CLI can submit approved sessions to the existing backend endpoint:
 
 When the ERP base URL is entered, the CLI asks for confirmation before saving it locally for future runs at:
 
-- `~/.codex/memories/commit-log/config.json`
+- `~/.commit-log/config.json`
 
 On first use, the CLI always asks the user to type the ERP base URL manually. Reuse of a saved URL only happens on later runs.
+
+If the user chooses to save credentials, they are stored in the same config file with the password encrypted, and the local encryption key is stored at:
+
+- `~/.commit-log/credentials.key`
 
 Repository folder input is interpreted as repository directories.
 
@@ -115,7 +119,7 @@ Each derived work session is posted as one time log with:
 
 - `start_time`: first commit in the session
 - `end_time`: last commit in the session, or minimum duration for single-commit sessions
-- `notes`: generated from the commits, repo names, and changed files in that session
+- `notes`: generated from the commits and repo names in that session
 
 The target API currently only accepts logs for yesterday, today, or tomorrow, so historical commit ranges outside that window will not submit successfully.
 
