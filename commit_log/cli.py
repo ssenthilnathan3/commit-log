@@ -351,14 +351,10 @@ def build_text_report(
             end = session.end.strftime("%H:%M")
             lines.append(f"  {start} - {end} | {format_duration(session.duration)}")
         for commit in day_commits:
-            changed = f" (+{commit.insertions}/-{commit.deletions})" if commit.files else ""
+            changed = f" (+{commit.insertions}/-{commit.deletions})"
             lines.append(
                 f"  - [{commit.repo_name}] {commit.sha[:7]} {commit.committed_at.strftime('%H:%M')} {commit.subject}{changed}"
             )
-            if commit.files:
-                preview = ", ".join(commit.files[:5])
-                suffix = " ..." if len(commit.files) > 5 else ""
-                lines.append(f"    files: {preview}{suffix}")
     return "\n".join(lines)
 
 
@@ -402,7 +398,6 @@ def build_json_report(
                 "author": commit.author,
                 "committed_at": commit.committed_at.isoformat(),
                 "subject": commit.subject,
-                "files": list(commit.files),
                 "insertions": commit.insertions,
                 "deletions": commit.deletions,
             }
