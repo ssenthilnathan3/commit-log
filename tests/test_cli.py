@@ -7,8 +7,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from commit_log.cli import (
+    analyze_commits,
     build_session_notes,
     build_sessions,
+    cap_sessions_by_day,
     format_frappe_datetime,
     format_duration,
     normalize_base_url,
@@ -16,6 +18,7 @@ from commit_log.cli import (
     parse_git_log_output,
     parse_user_datetime,
     resolve_repo_paths,
+    Session,
 )
 
 
@@ -94,6 +97,21 @@ Only
         self.assertEqual(len(sessions), 1)
         self.assertEqual(sessions[0].duration, timedelta(minutes=15))
 
+    def test_cap_sessions_by_day_limits_total_to_24_hours(self) -> None:
+        base = datetime(2026, 4, 10, 0, 0, tzinfo=timezone.utc)
+        sessions = [
+            Session(start=base, end=base + timedelta(hours=20), commits=tuple()),
+            Session(
+                start=base + timedelta(hours=10),
+                end=base + timedelta(hours=20),
+                commits=tuple(),
+            ),
+        ]
+        capped_sessions, capped_days = cap_sessions_by_day(sessions, daily_cap=timedelta(hours=24))
+        total = sum((session.duration for session in capped_sessions), timedelta())
+        self.assertEqual(total, timedelta(hours=24))
+        self.assertEqual(capped_days, ["2026-04-10"])
+
 
 class ResolveRepoPathsTests(unittest.TestCase):
     def init_repo(self, path: Path) -> None:
@@ -156,6 +174,58 @@ Only
     def test_normalize_base_url_rejects_placeholders(self) -> None:
         with self.assertRaises(RuntimeError):
             normalize_base_url("<base_url>")
+
+    def test_analyze_commits_filters_trivial_commits_and_warns(self) -> None:
+        base = datetime(2026, 4, 10, 9, 0, tzinfo=timezone.utc)
+        commits = parse_git_log_output(
+            f"""--COMMIT-LOG-ENTRY--
+aaa111
+Dev
+{base.isoformat()}
+Tiny one
+1\t0\tsrc/one.py
+--COMMIT-LOG-ENTRY--
+bbb222
+Dev
+{(base + timedelta(minutes=5)).isoformat()}
+Tiny two
+1\t0\tsrc/two.py
+--COMMIT-LOG-ENTRY--
+ccc333
+Dev
+{(base + timedelta(minutes=10)).isoformat()}
+Tiny three
+1\t0\tsrc/three.py
+--COMMIT-LOG-ENTRY--
+ddd444
+Dev
+{(base + timedelta(minutes=15)).isoformat()}
+Tiny four
+1\t0\tsrc/four.py
+--COMMIT-LOG-ENTRY--
+eee555
+Dev
+{(base + timedelta(minutes=20)).isoformat()}
+Tiny five
+1\t0\tsrc/five.py
+--COMMIT-LOG-ENTRY--
+fff666
+Dev
+{(base + timedelta(minutes=30)).isoformat()}
+Real work
+5\t2\tsrc/six.py
+""",
+            Path("/tmp/repo-a"),
+        )
+        analysis = analyze_commits(
+            commits,
+            max_gap=timedelta(minutes=90),
+            min_commit_duration=timedelta(minutes=15),
+        )
+        self.assertEqual(len(analysis.kept_commits), 1)
+        self.assertEqual(len(analysis.filtered_trivial_commits), 5)
+        self.assertTrue(any("Ignored 5 trivial commits" in warning for warning in analysis.warnings))
+        self.assertTrue(any("Suspicious pattern" in warning for warning in analysis.warnings))
 
 
 class FormatDurationTests(unittest.TestCase):

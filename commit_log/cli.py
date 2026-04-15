@@ -23,6 +23,10 @@ USE_COLOR = sys.stdout.isatty()
 LOG_TIME_ENDPOINTS = [
     "task_management.time_log.log_time",
 ]
+TRIVIAL_CHANGE_THRESHOLD = 2
+SUSPICIOUS_TINY_CHANGE_THRESHOLD = 5
+SUSPICIOUS_TINY_COMMITS_PER_DAY = 5
+DAILY_ACTIVE_TIME_CAP = timedelta(hours=24)
 ASCII_ART = r"""
   ____                           _ _     _
  / ___|___  _ __ ___  _ __ ___  (_) |_  | |    ___   __ _
@@ -76,6 +80,15 @@ class InteractiveConfig:
     task_id: str | None
 
 
+@dataclass(frozen=True)
+class AnalysisSummary:
+    kept_commits: list[Commit]
+    filtered_trivial_commits: list[Commit]
+    sessions: list[Session]
+    warnings: list[str]
+    capped_days: list[str]
+
+
 def colorize(text: str, color: str) -> str:
     if not USE_COLOR:
         return text
@@ -98,6 +111,10 @@ def print_banner() -> None:
     print(colorize(ASCII_ART.rstrip("\n"), "cyan"))
     print(colorize("Interactive git time log + Frappe submission", "bold"))
     print()
+
+
+def print_status(message: str, *, color: str = "cyan") -> None:
+    print(colorize(message, color))
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -168,6 +185,7 @@ def run_git_log(
         f"--since={from_dt.isoformat()}",
         f"--until={to_dt.isoformat()}",
         f"--pretty=format:{format_string}",
+        "-w",
         "--numstat",
     ]
     if author:
@@ -269,6 +287,21 @@ def collect_commits(
     return commits
 
 
+def is_trivial_commit(commit: Commit) -> bool:
+    return (commit.insertions + commit.deletions) < TRIVIAL_CHANGE_THRESHOLD
+
+
+def filter_trivial_commits(commits: list[Commit]) -> tuple[list[Commit], list[Commit]]:
+    kept: list[Commit] = []
+    filtered: list[Commit] = []
+    for commit in commits:
+        if is_trivial_commit(commit):
+            filtered.append(commit)
+        else:
+            kept.append(commit)
+    return kept, filtered
+
+
 def build_sessions(
     commits: list[Commit],
     *,
@@ -299,6 +332,117 @@ def build_sessions(
     return sessions
 
 
+def split_session_by_day(session: Session) -> list[Session]:
+    pieces: list[Session] = []
+    current_start = session.start
+    while current_start.date() < session.end.date():
+        day_end = datetime.combine(
+            current_start.date(),
+            time.max,
+            tzinfo=current_start.tzinfo,
+        )
+        pieces.append(Session(start=current_start, end=day_end, commits=session.commits))
+        current_start = day_end + timedelta(microseconds=1)
+    pieces.append(Session(start=current_start, end=session.end, commits=session.commits))
+    return pieces
+
+
+def cap_sessions_by_day(
+    sessions: list[Session],
+    *,
+    daily_cap: timedelta,
+) -> tuple[list[Session], list[str]]:
+    capped_sessions: list[Session] = []
+    capped_days: set[str] = set()
+    used_by_day: dict[str, timedelta] = defaultdict(timedelta)
+
+    for session in sessions:
+        for piece in split_session_by_day(session):
+            day_key = piece.start.date().isoformat()
+            remaining = daily_cap - used_by_day[day_key]
+            if remaining <= timedelta():
+                capped_days.add(day_key)
+                continue
+            duration = piece.duration
+            if duration > remaining:
+                capped_sessions.append(
+                    Session(
+                        start=piece.start,
+                        end=piece.start + remaining,
+                        commits=piece.commits,
+                    )
+                )
+                used_by_day[day_key] += remaining
+                capped_days.add(day_key)
+            else:
+                capped_sessions.append(piece)
+                used_by_day[day_key] += duration
+
+    return capped_sessions, sorted(capped_days)
+
+
+def collect_warnings(
+    raw_commits: list[Commit],
+    filtered_trivial_commits: list[Commit],
+    sessions: list[Session],
+    capped_days: list[str],
+) -> list[str]:
+    warnings: list[str] = []
+    if filtered_trivial_commits:
+        warnings.append(
+            f"Ignored {len(filtered_trivial_commits)} trivial commits below {TRIVIAL_CHANGE_THRESHOLD} total line changes."
+        )
+
+    tiny_by_day: dict[str, int] = defaultdict(int)
+    for commit in raw_commits:
+        if (commit.insertions + commit.deletions) <= SUSPICIOUS_TINY_CHANGE_THRESHOLD:
+            tiny_by_day[commit.committed_at.date().isoformat()] += 1
+    suspicious_days = sorted(
+        day for day, count in tiny_by_day.items() if count >= SUSPICIOUS_TINY_COMMITS_PER_DAY
+    )
+    if suspicious_days:
+        warnings.append(
+            "Suspicious pattern: high volume of tiny commits on "
+            + ", ".join(suspicious_days)
+            + "."
+        )
+
+    single_commit_sessions = sum(1 for session in sessions if len(session.commits) == 1)
+    if single_commit_sessions >= 5:
+        warnings.append(
+            f"Suspicious pattern: {single_commit_sessions} single-commit sessions received minimum-time credit."
+        )
+
+    if capped_days:
+        warnings.append(
+            "Daily cap applied on " + ", ".join(capped_days) + " to keep estimated time at or below 24h."
+        )
+    return warnings
+
+
+def analyze_commits(
+    commits: list[Commit],
+    *,
+    max_gap: timedelta,
+    min_commit_duration: timedelta,
+) -> AnalysisSummary:
+    kept_commits, filtered_trivial_commits = filter_trivial_commits(commits)
+    sessions = build_sessions(
+        kept_commits,
+        max_gap=max_gap,
+        min_commit_duration=min_commit_duration,
+    )
+    capped_sessions, capped_days = cap_sessions_by_day(sessions, daily_cap=DAILY_ACTIVE_TIME_CAP)
+    warnings = collect_warnings(commits, filtered_trivial_commits, capped_sessions, capped_days)
+    return AnalysisSummary(
+        kept_commits=kept_commits,
+        filtered_trivial_commits=filtered_trivial_commits,
+        sessions=capped_sessions,
+        warnings=warnings,
+        capped_days=capped_days,
+    )
+
+
 def format_duration(delta: timedelta) -> str:
     total_minutes = max(int(delta.total_seconds() // 60), 0)
     hours, minutes = divmod(total_minutes, 60)
@@ -314,6 +458,8 @@ def build_text_report(
     folders: list[str],
     commits: list[Commit],
     sessions: list[Session],
+    warnings: list[str] | None = None,
+    filtered_trivial_count: int = 0,
 ) -> str:
     total_duration = sum((session.duration for session in sessions), timedelta())
     by_day: dict[str, dict[str, object]] = defaultdict(lambda: {"sessions": [], "commits": []})
@@ -329,12 +475,17 @@ def build_text_report(
         "",
         f"Estimated active time: {format_duration(total_duration)}",
         f"Commit count: {len(commits)}",
+        f"Trivial commits ignored: {filtered_trivial_count}",
     ]
 
     if not commits:
         lines.append("")
         lines.append("No matching commits found.")
         return "\n".join(lines)
+
+    if warnings:
+        lines.extend(["", "Warnings:"])
+        lines.extend([f"  - {warning}" for warning in warnings])
 
     for day in sorted(by_day):
         day_sessions = by_day[day]["sessions"]
@@ -365,6 +516,8 @@ def build_json_report(
     folders: list[str],
     commits: list[Commit],
     sessions: list[Session],
+    warnings: list[str] | None = None,
+    filtered_trivial_count: int = 0,
     logged_results: list[FrappeLogResult] | None = None,
 ) -> str:
     total_duration = sum((session.duration for session in sessions), timedelta())
@@ -375,6 +528,8 @@ def build_json_report(
         "selected_folders": folders,
         "estimated_active_minutes": int(total_duration.total_seconds() // 60),
         "commit_count": len(commits),
+        "trivial_commits_ignored": filtered_trivial_count,
+        "warnings": warnings or [],
         "sessions": [
             {
                 "start": session.start.isoformat(),
@@ -578,9 +733,11 @@ def maybe_log_sessions_to_frappe(
     if not all([base_url, user, password, task_id]):
         raise RuntimeError("Missing Frappe login details or task id for submission")
 
+    print_status("Authenticating with Frappe and warming up the time-log API...", color="magenta")
     opener = build_frappe_opener(base_url, user, password)
     csrf_token = fetch_frappe_csrf_token(base_url, opener)
     results: list[FrappeLogResult] = []
+    print_status(f"Sending {len(sessions)} session(s) to Frappe...", color="green")
     for session in sessions:
         response = post_session_to_frappe(
             base_url=base_url,
@@ -824,6 +981,7 @@ def gather_interactive_config() -> InteractiveConfig:
     task_id = None
 
     if approve_log:
+        print_status("Connecting to ERP and pulling your assigned tasks...", color="magenta")
         frappe_base_url, frappe_user, frappe_password = prompt_frappe_details()
         opener = build_frappe_opener(frappe_base_url, frappe_user, frappe_password)
         tasks = fetch_assigned_tasks(frappe_base_url, opener)
@@ -848,16 +1006,38 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = gather_interactive_config()
         repo_paths = resolve_repo_paths(config.folder_inputs, cwd)
-        commits = collect_commits(repo_paths, config.from_dt, config.to_dt, config.author)
-        sessions = build_sessions(
-            commits,
+        print_status("Loading commit history from the selected repositories...", color="cyan")
+        raw_commits = collect_commits(repo_paths, config.from_dt, config.to_dt, config.author)
+        print_status("Parsing commits, ignoring noise, and shaping work sessions...", color="cyan")
+        analysis = analyze_commits(
+            raw_commits,
             max_gap=timedelta(minutes=90),
             min_commit_duration=timedelta(minutes=15),
         )
+        commits = analysis.kept_commits
+        sessions = analysis.sessions
         report = (
-            build_json_report(repo_paths, config.from_dt, config.to_dt, config.folder_inputs, commits, sessions)
+            build_json_report(
+                repo_paths,
+                config.from_dt,
+                config.to_dt,
+                config.folder_inputs,
+                commits,
+                sessions,
+                analysis.warnings,
+                len(analysis.filtered_trivial_commits),
+            )
             if args.json
-            else build_text_report(repo_paths, config.from_dt, config.to_dt, config.folder_inputs, commits, sessions)
+            else build_text_report(
+                repo_paths,
+                config.from_dt,
+                config.to_dt,
+                config.folder_inputs,
+                commits,
+                sessions,
+                analysis.warnings,
+                len(analysis.filtered_trivial_commits),
+            )
         )
         print()
         print(report)
@@ -872,6 +1052,7 @@ def main(argv: list[str] | None = None) -> int:
             folders=config.folder_inputs,
         )
         if logged_results:
+            print_status("Frappe accepted the submitted sessions.", color="green")
             final_report = append_logged_results("", logged_results).lstrip()
             print()
             print(final_report)
