@@ -118,6 +118,21 @@ def parse_user_datetime(raw: str, *, end_of_day: bool) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
+def normalize_base_url(raw: str) -> str:
+    value = raw.strip()
+    if not value:
+        raise RuntimeError("ERP base URL is required")
+    if "<" in value or ">" in value:
+        raise RuntimeError("ERP base URL must be a real URL, not a placeholder")
+    if "://" not in value:
+        value = f"https://{value}"
+
+    parsed_url = parse.urlparse(value)
+    if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
+        raise RuntimeError("ERP base URL must start with http:// or https:// and include a host")
+    return value.rstrip("/")
+
+
 def is_git_repo(path: Path) -> bool:
     result = subprocess.run(
         ["git", "-C", str(path), "rev-parse", "--is-inside-work-tree"],
@@ -414,6 +429,7 @@ def build_session_notes(session: Session, folders: list[str]) -> str:
 
 
 def build_frappe_opener(base_url: str, user: str, password: str) -> request.OpenerDirector:
+    base_url = normalize_base_url(base_url)
     cookie_jar = http.cookiejar.CookieJar()
     opener = request.build_opener(request.HTTPCookieProcessor(cookie_jar))
     query = parse.urlencode({"usr": user, "pwd": password})
@@ -648,15 +664,22 @@ def choose_task_interactively(tasks: list[dict[str, Any]]) -> str:
 def prompt_frappe_details() -> tuple[str, str, str]:
     saved_config = load_saved_config()
     saved_base_url = saved_config.get("frappe_base_url")
+    base_url: str | None = None
 
-    if saved_base_url:
-        use_saved = prompt_yes_no(f"Use saved ERP base URL {saved_base_url}?", default=True)
-        if use_saved:
-            base_url = saved_base_url
-        else:
-            base_url = prompt_non_empty("ERP base URL: ")
-    else:
-        base_url = prompt_non_empty("ERP base URL: ")
+    while base_url is None:
+        try:
+            if saved_base_url:
+                use_saved = prompt_yes_no(f"Use saved ERP base URL {saved_base_url}?", default=True)
+                if use_saved:
+                    base_url = normalize_base_url(saved_base_url)
+                else:
+                    base_url = normalize_base_url(prompt_non_empty("ERP base URL: "))
+            else:
+                base_url = normalize_base_url(prompt_non_empty("ERP base URL: "))
+        except RuntimeError as exc:
+            print(colorize(str(exc), "yellow"))
+            if saved_base_url:
+                saved_base_url = None
 
     if saved_base_url is None:
         should_save = prompt_yes_no(

@@ -10,6 +10,7 @@ from commit_log.cli import (
     build_session_notes,
     build_sessions,
     format_duration,
+    normalize_base_url,
     parse_folder_input,
     parse_git_log_output,
     parse_user_datetime,
@@ -147,6 +148,13 @@ Only
 
     def test_parse_folder_input_handles_spaces(self) -> None:
         self.assertEqual(parse_folder_input("repo-a repo-b"), ["repo-a", "repo-b"])
+
+    def test_normalize_base_url_adds_https_for_bare_host(self) -> None:
+        self.assertEqual(normalize_base_url("erp.example.com"), "https://erp.example.com")
+
+    def test_normalize_base_url_rejects_placeholders(self) -> None:
+        with self.assertRaises(RuntimeError):
+            normalize_base_url("<base_url>")
 
 
 class FormatDurationTests(unittest.TestCase):
